@@ -36,6 +36,7 @@ import Quartz
 import Vision
 import cv2
 import numpy as np
+from tqdm import tqdm
 from ultralytics import YOLO
 
 # ── COCO vehicle class IDs ────────────────────────────────────────────────────
@@ -43,6 +44,7 @@ VEHICLE_CLASSES = [2, 3, 5, 7]   # car, motorcycle, bus, truck
 
 # ── Colours (BGR) ─────────────────────────────────────────────────────────────
 COLOR_CAR          = (0, 220, 0)      # green   – car bounding box
+COLOR_MASK         = (0, 180, 0)      # darker green – segmentation outline
 COLOR_NUMBER       = (0, 220, 255)    # yellow  – race-number bounding box
 COLOR_LINE         = (255, 220, 0)    # cyan    – center finish line
 COLOR_CROSSING     = (0, 0, 255)      # red     – crossing flash
@@ -120,7 +122,7 @@ class RaceTracker:
         video_path: str,
         output_video: str,
         output_json: str,
-        model_name: str = "yolo26n",
+        model_name: str = "yolo26n-seg",
         conf_threshold: float = 0.35,
         debounce_seconds: float = 2.0,
         ocr_interval: int = 3,
@@ -329,6 +331,12 @@ class RaceTracker:
         print("[info] Processing …\n")
 
         frame_idx = 0
+        progress = tqdm(
+            total=total_frames,
+            unit="frame",
+            dynamic_ncols=True,
+            bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}, {rate_fmt}]",
+        )
 
         while True:
             ret, frame = cap.read()
@@ -363,8 +371,11 @@ class RaceTracker:
 
             if results and results[0].boxes is not None:
                 boxes = results[0].boxes
+                # masks.xy is a list of Nx2 polygon arrays, one per detection,
+                # present only when a segmentation model (e.g. yolo26n-seg) is used.
+                seg_masks = results[0].masks
 
-                for box in boxes:
+                for i, box in enumerate(boxes):
                     if box.id is None:
                         continue
 
@@ -372,9 +383,22 @@ class RaceTracker:
                     x1, y1, x2, y2 = (int(v) for v in box.xyxy[0].tolist())
                     center_x = (x1 + x2) / 2.0
 
-                    # Front edge depends on travel direction (use center delta to decide)
+                    # ── Front edge ────────────────────────────────────────────
+                    # With a segmentation mask the leading edge is the actual
+                    # foremost pixel of the car silhouette, not the bbox corner.
                     prev_cx = self.prev_center_x.get(tid, center_x)
-                    front_x = float(x2) if center_x >= prev_cx else float(x1)
+                    moving_right = center_x >= prev_cx
+
+                    mask_pts: np.ndarray | None = None
+                    if seg_masks is not None and i < len(seg_masks.xy):
+                        pts = seg_masks.xy[i]   # Nx2 float array in frame coords
+                        if len(pts) > 0:
+                            mask_pts = pts.astype(np.int32)
+                            front_x = float(pts[:, 0].max() if moving_right else pts[:, 0].min())
+                        else:
+                            front_x = float(x2) if moving_right else float(x1)
+                    else:
+                        front_x = float(x2) if moving_right else float(x1)
 
                     # ── OCR (throttled) ───────────────────────────────────
                     last_ocr = self.ocr_last_frame.get(tid, -self.ocr_interval)
@@ -412,17 +436,24 @@ class RaceTracker:
                                 }
                                 self.crossings.append(event)
                                 crossing_labels.append(display_name)
-                                print(f"  [crossing] {display_name:>6}  frame={frame_idx:>6}  t={time_str}")
+                                tqdm.write(f"  [crossing] {display_name:>6}  frame={frame_idx:>6}  t={time_str}")
 
                     self.prev_center_x[tid] = center_x
                     self.prev_front_x[tid]  = front_x
 
-                    # ── Draw car bounding box ─────────────────────────────
+                    # ── Draw car outline (mask polygon or bbox fallback) ──
                     box_color = COLOR_CROSSING if crossing_now else COLOR_CAR
                     box_thick = max(2, int(8 * s)) if crossing_now else max(2, int(4 * s))
-                    cv2.rectangle(frame, (x1, y1), (x2, y2), box_color, box_thick)
+                    if mask_pts is not None:
+                        cv2.polylines(frame, [mask_pts], isClosed=True,
+                                      color=COLOR_CROSSING if crossing_now else COLOR_MASK,
+                                      thickness=box_thick)
+                        label_x, label_y = int(mask_pts[:, 0].min()), int(mask_pts[:, 1].min())
+                    else:
+                        cv2.rectangle(frame, (x1, y1), (x2, y2), box_color, box_thick)
+                        label_x, label_y = x1, y1
                     draw_text_with_shadow(
-                        frame, display_name, (x1, y1 - int(10 * s)),
+                        frame, display_name, (label_x, label_y - int(10 * s)),
                         font_scale=1.6 * s, thickness=max(2, int(3 * s)), color=box_color,
                     )
 
@@ -444,13 +475,11 @@ class RaceTracker:
 
             writer.write(frame)
             frame_idx += 1
-
-            if frame_idx % 100 == 0:
-                pct = frame_idx / total_frames * 100 if total_frames > 0 else 0
-                print(f"  [{pct:5.1f}%] frame {frame_idx}/{total_frames}", end="\r")
+            progress.update(1)
 
         cap.release()
         writer.release()
+        progress.close()
 
         # ── Backfill race numbers ──────────────────────────────────────────────
         # A crossing may have been logged before OCR had enough frames to resolve
@@ -461,7 +490,7 @@ class RaceTracker:
             tid = event["track_id"]
             final = self._resolve_number(tid) or f"#{tid}"
             if event["race_number"] != final:
-                print(f"  [backfill] track {tid}: '{event['race_number']}' → '{final}'")
+                tqdm.write(f"  [backfill] track {tid}: '{event['race_number']}' → '{final}'")
                 event["race_number"] = final
 
         # ── Write JSON ────────────────────────────────────────────────────────
@@ -498,9 +527,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Output annotated video (default: <input>_tracked.mp4)")
     p.add_argument("-j", "--json",
                    help="Output JSON file (default: crossings.json)")
-    p.add_argument("--model", default="yolo26n",
+    p.add_argument("--model", default="yolo26n-seg",
                    help="Ultralytics YOLO model (auto-downloaded if needed). "
-                        "Larger variants: yolo26s, yolo26m, yolo26l, yolo26x")
+                        "Detection variants: yolo26n, yolo26s, yolo26m, yolo26l, yolo26x. "
+                        "Segmentation variants (more precise front edge): "
+                        "yolo26n-seg, yolo26s-seg, yolo26m-seg.")
     p.add_argument("--conf", type=float, default=0.35,
                    help="Detection confidence threshold (0–1)")
     p.add_argument("--debounce", type=float, default=2.0,

@@ -32,7 +32,10 @@
       "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry install)",
       "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry install --no-root)",
       "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry run python -c \"import cv2; print\\(cv2.__version__\\)\" 2>&1)",
-      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry run python race_tracker.py videos/car1.mp4 --racers 979)"
+      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry run python race_tracker.py videos/car1.mp4 --racers 979)",
+      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry run python race_tracker.py videos/car1.mp4 --racers 979 --model yolo26n-seg 2>&1)",
+      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry run python -c \"import tqdm; print\\(tqdm.__version__\\)\")",
+      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry add tqdm)"
     ]
   }
 }

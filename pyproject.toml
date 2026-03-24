@@ -12,7 +12,8 @@ dependencies = [
     "numpy (>=1.26.0)",
     "lap (>=0.5.12)",
     "pyobjc-framework-vision (>=12.1,<13.0)",
-    "pyobjc-framework-quartz (>=12.1,<13.0)"
+    "pyobjc-framework-quartz (>=12.1,<13.0)",
+    "tqdm (>=4.67.3,<5.0.0)"
 ]
 
 

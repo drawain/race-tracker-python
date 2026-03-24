@@ -99,7 +99,7 @@ poetry run python race_tracker.py videos/race.mp4 \
 | `-o`, `--output` | `<input>_tracked.mp4` | Output annotated video path |
 | `-j`, `--json` | `<input_dir>/<name>_crossings.json` | Output JSON file path |
 | `--racers NUMBER ...` | — | Known racer numbers on the track. When provided, OCR readings are matched against this list; the most frequently and confidently seen matching number wins. Crossing events are backfilled with the correct number after the full video is processed. |
-| `--model` | `yolo26n` | YOLO26 model variant. Larger models are slower but more accurate: `yolo26n` → `yolo26s` → `yolo26m` → `yolo26l` → `yolo26x` |
+| `--model` | `yolo26n-seg` | YOLO26 model variant. Segmentation models (`-seg` suffix) give a more precise front edge for crossing detection by using the car's pixel-level silhouette instead of its bounding box. Larger models are slower but more accurate: `yolo26n-seg` → `yolo26s-seg` → `yolo26m-seg`. Plain detection variants (`yolo26n`, `yolo26m`, etc.) are also supported and fall back to bbox-based front edge. |
 | `--conf` | `0.35` | YOLO detection confidence threshold (0–1). Lower values detect more cars but increase false positives. |
 | `--debounce` | `2.0` | Minimum seconds between crossings for the same car. Prevents repeated triggers while a car is stationary on the line. |
 | `--ocr-interval` | `15` | Re-run OCR on a tracked car every N frames. Lower values improve number identification speed at the cost of processing time. |
