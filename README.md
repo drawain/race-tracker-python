@@ -22,6 +22,8 @@ race-tracker-python/
 |---|---|
 | `videos/<name>_tracked.mp4` | Annotated video with bounding boxes, race numbers, finish line, and crossing flashes |
 | `videos/<name>_crossings.json` | Structured list of every crossing event with car number and timestamp |
+| `videos/<name>_timing.csv` | Per-racer crossing times and lap deltas in CSV format |
+| `videos/<name>_crossings/` | JPEG images of each car at the moment it crosses the finish line, masked to the car silhouette |
 
 ## Requirements
 
@@ -102,7 +104,9 @@ poetry run python race_tracker.py videos/race.mp4 \
 | `--model` | `yolo26n-seg` | YOLO26 model variant. Segmentation models (`-seg` suffix) give a more precise front edge for crossing detection by using the car's pixel-level silhouette instead of its bounding box. Larger models are slower but more accurate: `yolo26n-seg` → `yolo26s-seg` → `yolo26m-seg`. Plain detection variants (`yolo26n`, `yolo26m`, etc.) are also supported and fall back to bbox-based front edge. |
 | `--conf` | `0.35` | YOLO detection confidence threshold (0–1). Lower values detect more cars but increase false positives. |
 | `--debounce` | `2.0` | Minimum seconds between crossings for the same car. Prevents repeated triggers while a car is stationary on the line. |
-| `--ocr-interval` | `15` | Re-run OCR on a tracked car every N frames. Lower values improve number identification speed at the cost of processing time. |
+| `--ocr-interval` | `3` |
+| `--processing-width PX` | — | Resize frames to this width before YOLO inference. Reduces the data sent to MPS, cutting GPU transfer time. Coordinates are scaled back to full resolution for drawing and OCR, so output quality is unaffected. Recommended: `1920` for 4K sources. |
+| `--output-width PX` | — | Write the output video at this width (height is scaled to keep aspect ratio). All drawing happens on the downscaled frame, cutting VideoWriter encode time — the main bottleneck on 4K sources. OCR still runs on the full-resolution crop so number detection is unaffected. Recommended: `1920` for 4K sources. |
 
 ## Output format
 

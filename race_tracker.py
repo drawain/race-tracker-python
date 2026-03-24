@@ -25,6 +25,7 @@ Usage
 """
 
 import argparse
+import csv
 import json
 import subprocess
 import sys
@@ -122,18 +123,27 @@ class RaceTracker:
         video_path: str,
         output_video: str,
         output_json: str,
+        output_timing: str,
+        output_images_dir: str,
         model_name: str = "yolo26n-seg",
         conf_threshold: float = 0.35,
         debounce_seconds: float = 2.0,
-        ocr_interval: int = 3,
+        ocr_interval: int = 1,
         known_racers: list[str] | None = None,
+        processing_width: int | None = None,
+        output_width: int | None = None,
     ) -> None:
-        self.video_path       = video_path
-        self.output_video     = output_video
-        self.output_json      = output_json
+        self.video_path        = video_path
+        self.output_video      = output_video
+        self.output_json       = output_json
+        self.output_timing     = output_timing
+        self.output_images_dir = output_images_dir
+        Path(output_images_dir).mkdir(parents=True, exist_ok=True)
         self.conf_threshold   = conf_threshold
         self.debounce_seconds = debounce_seconds
         self.ocr_interval     = ocr_interval
+        self.processing_width = processing_width
+        self.output_width     = output_width
         # Normalise to a set of strings, or None if no constraint
         self.known_racers: set[str] | None = (
             {str(n) for n in known_racers} if known_racers else None
@@ -163,8 +173,44 @@ class RaceTracker:
         self.prev_front_x:   dict[int, float]        = {}   # id → previous frame front edge x
         self.last_crossing:  dict[int, float]        = {}   # id → last crossing time (ms)
 
-        # Crossing log
-        self.crossings: list[dict] = []
+        # Crossing log + buffered crossing images (saved after backfill with final numbers)
+        self.crossings:       list[dict]                         = []
+        self.crossing_images: dict[tuple[int, int], np.ndarray] = {}  # (track_id, frame) → crop
+
+    # ── Crossing image capture ────────────────────────────────────────────────
+
+    @staticmethod
+    def _make_crossing_image(
+        frame: np.ndarray,
+        mask_pts: np.ndarray | None,
+        x1: int, y1: int, x2: int, y2: int,
+    ) -> np.ndarray:
+        """
+        Return a tight crop of the car at the crossing frame.
+
+        When a segmentation mask is available the area outside the car silhouette
+        is blacked out.  Falls back to a plain bbox crop when no mask exists.
+        """
+        h, w = frame.shape[:2]
+        if mask_pts is not None and len(mask_pts) > 0:
+            # Build a full-frame mask and fill the car polygon
+            mask = np.zeros((h, w), dtype=np.uint8)
+            cv2.fillPoly(mask, [mask_pts.astype(np.int32)], 255)
+
+            # Black out everything outside the silhouette
+            masked = frame.copy()
+            masked[mask == 0] = 0
+
+            # Crop tightly to the silhouette bounding box
+            ys, xs = np.where(mask > 0)
+            cy1, cy2 = int(ys.min()), int(ys.max()) + 1
+            cx1, cx2 = int(xs.min()), int(xs.max()) + 1
+            return masked[cy1:cy2, cx1:cx2]
+        else:
+            # No mask — plain bbox crop
+            cx1 = max(0, x1);  cy1 = max(0, y1)
+            cx2 = min(w, x2);  cy2 = min(h, y2)
+            return frame[cy1:cy2, cx1:cx2].copy()
 
     # ── Number resolution ─────────────────────────────────────────────────────
 
@@ -301,6 +347,84 @@ class RaceTracker:
         s = total_s % 60
         return f"{h:02d}:{m:02d}:{s:06.3f}"
 
+    # ── Spatial deduplication ─────────────────────────────────────────────────
+
+    def _deduplicate_crossings(self) -> None:
+        """
+        Remove duplicate crossings caused by ByteTrack ID switches.
+
+        When a car briefly loses tracking and gets a new track ID, both the old
+        and new tracks can fire a crossing within the same few frames at nearly
+        the same position.  Of each duplicate pair the weaker crossing is dropped:
+          - A crossing whose race number matches a known racer beats one that does not.
+          - If both are equal, the one with more accumulated OCR evidence wins.
+          - If still tied, the higher track ID (the ghost) is dropped.
+        """
+        FRAME_WINDOW = 10   # frames — at 120 fps this is ~83 ms
+        PX_THRESHOLD = 100  # pixels — Euclidean distance between car centers
+
+        if len(self.crossings) < 2:
+            return
+
+        # Sort by frame so the inner loop can break early
+        sorted_crossings = sorted(range(len(self.crossings)),
+                                  key=lambda i: self.crossings[i]["frame"])
+        to_remove: set[int] = set()  # indices into self.crossings
+
+        def ocr_score(idx: int) -> float:
+            tid = self.crossings[idx]["track_id"]
+            obs = self.ocr_observations.get(tid, {})
+            return sum(sum(confs) for confs in obs.values())
+
+        def is_known(idx: int) -> bool:
+            if not self.known_racers:
+                return False
+            return self.crossings[idx]["race_number"] in self.known_racers
+
+        def pick_weaker(i: int, j: int) -> int:
+            """Return the index of the crossing to discard."""
+            # Prefer known racer
+            ki, kj = is_known(i), is_known(j)
+            if ki and not kj:
+                return j
+            if kj and not ki:
+                return i
+            # Prefer more OCR evidence
+            si, sj = ocr_score(i), ocr_score(j)
+            if si != sj:
+                return j if si > sj else i
+            # Fallback: drop the higher (newer) track ID — likely the ghost
+            ti = self.crossings[i]["track_id"]
+            tj = self.crossings[j]["track_id"]
+            return j if ti < tj else i
+
+        for ii, orig_i in enumerate(sorted_crossings):
+            if orig_i in to_remove:
+                continue
+            a = self.crossings[orig_i]
+            for jj in range(ii + 1, len(sorted_crossings)):
+                orig_j = sorted_crossings[jj]
+                if orig_j in to_remove:
+                    continue
+                b = self.crossings[orig_j]
+                if b["frame"] - a["frame"] > FRAME_WINDOW:
+                    break
+                dx = a["center_x"] - b["center_x"]
+                dy = a["center_y"] - b["center_y"]
+                if (dx * dx + dy * dy) ** 0.5 <= PX_THRESHOLD:
+                    drop = pick_weaker(orig_i, orig_j)
+                    keep = orig_j if drop == orig_i else orig_i
+                    to_remove.add(drop)
+                    tqdm.write(
+                        f"  [dedup] dropping track {self.crossings[drop]['track_id']}"
+                        f" ('{self.crossings[drop]['race_number']}')"
+                        f" — duplicate of track {self.crossings[keep]['track_id']}"
+                        f" at frame {self.crossings[drop]['frame']}"
+                    )
+
+        if to_remove:
+            self.crossings = [e for i, e in enumerate(self.crossings) if i not in to_remove]
+
     # ── Main processing loop ──────────────────────────────────────────────────
 
     def process(self) -> None:
@@ -313,9 +437,6 @@ class RaceTracker:
         frame_h     = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         mid_x       = frame_w // 2
-        # Scale all drawing sizes relative to 1280-wide baseline so labels are
-        # legible at any resolution (e.g. 4K gives ~3×, 1080p gives ~1.5×).
-        s           = max(1.0, frame_w / 1280)
 
         self._video_start_time = get_video_start_time(self.video_path)
         if self._video_start_time:
@@ -323,10 +444,40 @@ class RaceTracker:
         else:
             print("[info] No creation_time metadata found – using relative timestamps.")
 
+        # ── Processing resolution (YOLO input) ────────────────────────────────
+        if self.processing_width and self.processing_width < frame_w:
+            proc_scale = self.processing_width / frame_w
+            proc_size  = (self.processing_width, int(frame_h * proc_scale))
+        else:
+            proc_scale = 1.0
+            proc_size  = None
+
+        # ── Output resolution (encoder + drawing) ─────────────────────────────
+        # Drawing happens on a downscaled frame to cut VideoWriter encode time.
+        # OCR still uses the full-resolution frame crop for quality.
+        if self.output_width and self.output_width < frame_w:
+            out_scale = self.output_width / frame_w
+            out_w     = self.output_width
+            out_h     = int(frame_h * out_scale)
+        else:
+            out_scale = 1.0
+            out_w     = frame_w
+            out_h     = frame_h
+
+        out_size   = (out_w, out_h)
+        draw_mid_x = int(mid_x * out_scale)
+        # Scale all drawing sizes relative to 1280-wide baseline so labels are
+        # legible at any resolution (e.g. 4K gives ~3×, 1080p gives ~1.5×).
+        s          = max(1.0, out_w / 1280)
+
         fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-        writer = cv2.VideoWriter(self.output_video, fourcc, fps, (frame_w, frame_h))
+        writer = cv2.VideoWriter(self.output_video, fourcc, fps, out_size)
 
         print(f"[info] {frame_w}×{frame_h} @ {fps:.2f} fps  |  {total_frames} frames")
+        if proc_size:
+            print(f"[info] Processing resolution: {proc_size[0]}×{proc_size[1]} (scale {proc_scale:.2f}×)")
+        if out_scale != 1.0:
+            print(f"[info] Output resolution: {out_w}×{out_h} (scale {out_scale:.2f}×)")
         print(f"[info] Center line at x={mid_x}")
         print("[info] Processing …\n")
 
@@ -347,8 +498,9 @@ class RaceTracker:
             time_str  = self._frame_time_str(frame_ms)
 
             # ── YOLO tracking ─────────────────────────────────────────────
+            yolo_input = cv2.resize(frame, proc_size) if proc_size else frame
             results = self.model.track(
-                frame,
+                yolo_input,
                 persist=True,
                 classes=VEHICLE_CLASSES,
                 conf=self.conf_threshold,
@@ -357,13 +509,17 @@ class RaceTracker:
                 verbose=False,
             )
 
+            # ── Prepare draw frame (output resolution) ────────────────────
+            # All cv2 drawing happens on this frame; OCR uses the full-res frame.
+            draw_frame = cv2.resize(frame, out_size) if out_scale != 1.0 else frame
+
             # ── Draw center finish line ────────────────────────────────────
-            cv2.line(frame, (mid_x, 0), (mid_x, frame_h), COLOR_LINE, max(2, int(3 * s)))
-            draw_text_with_shadow(frame, "FINISH LINE", (mid_x + int(8 * s), int(40 * s)),
+            cv2.line(draw_frame, (draw_mid_x, 0), (draw_mid_x, out_h), COLOR_LINE, max(2, int(3 * s)))
+            draw_text_with_shadow(draw_frame, "FINISH LINE", (draw_mid_x + int(8 * s), int(40 * s)),
                                   font_scale=1.5 * s, color=COLOR_LINE)
 
             # ── Timestamp HUD ─────────────────────────────────────────────
-            draw_text_with_shadow(frame, time_str, (int(8 * s), frame_h - int(16 * s)),
+            draw_text_with_shadow(draw_frame, time_str, (int(8 * s), out_h - int(16 * s)),
                                   font_scale=1.2 * s)
 
             # ── Per-detection processing ───────────────────────────────────
@@ -380,7 +536,8 @@ class RaceTracker:
                         continue
 
                     tid = int(box.id.item())
-                    x1, y1, x2, y2 = (int(v) for v in box.xyxy[0].tolist())
+                    # Scale bbox back to full-resolution coordinates (for OCR + logic)
+                    x1, y1, x2, y2 = (int(v / proc_scale) for v in box.xyxy[0].tolist())
                     center_x = (x1 + x2) / 2.0
 
                     # ── Front edge ────────────────────────────────────────────
@@ -391,16 +548,16 @@ class RaceTracker:
 
                     mask_pts: np.ndarray | None = None
                     if seg_masks is not None and i < len(seg_masks.xy):
-                        pts = seg_masks.xy[i]   # Nx2 float array in frame coords
+                        pts = seg_masks.xy[i] / proc_scale  # scale back to full res
                         if len(pts) > 0:
-                            mask_pts = pts.astype(np.int32)
+                            mask_pts = pts.astype(np.float32)
                             front_x = float(pts[:, 0].max() if moving_right else pts[:, 0].min())
                         else:
                             front_x = float(x2) if moving_right else float(x1)
                     else:
                         front_x = float(x2) if moving_right else float(x1)
 
-                    # ── OCR (throttled) ───────────────────────────────────
+                    # ── OCR (throttled) — always on full-res frame ────────
                     last_ocr = self.ocr_last_frame.get(tid, -self.ocr_interval)
                     if frame_idx - last_ocr >= self.ocr_interval:
                         num, nbbox, conf = self._run_ocr(frame, x1, y1, x2, y2)
@@ -435,25 +592,33 @@ class RaceTracker:
                                     "center_y":   int((y1 + y2) / 2),
                                 }
                                 self.crossings.append(event)
+                                self.crossing_images[(tid, frame_idx)] = \
+                                    self._make_crossing_image(frame, mask_pts, x1, y1, x2, y2)
                                 crossing_labels.append(display_name)
                                 tqdm.write(f"  [crossing] {display_name:>6}  frame={frame_idx:>6}  t={time_str}")
 
                     self.prev_center_x[tid] = center_x
                     self.prev_front_x[tid]  = front_x
 
+                    # ── Scale coords to output resolution for drawing ─────
+                    dx1 = int(x1 * out_scale);  dy1 = int(y1 * out_scale)
+                    dx2 = int(x2 * out_scale);  dy2 = int(y2 * out_scale)
+
                     # ── Draw car outline (mask polygon or bbox fallback) ──
                     box_color = COLOR_CROSSING if crossing_now else COLOR_CAR
                     box_thick = max(2, int(8 * s)) if crossing_now else max(2, int(4 * s))
                     if mask_pts is not None:
-                        cv2.polylines(frame, [mask_pts], isClosed=True,
+                        draw_mask_pts = (mask_pts * out_scale).astype(np.int32)
+                        cv2.polylines(draw_frame, [draw_mask_pts], isClosed=True,
                                       color=COLOR_CROSSING if crossing_now else COLOR_MASK,
                                       thickness=box_thick)
-                        label_x, label_y = int(mask_pts[:, 0].min()), int(mask_pts[:, 1].min())
+                        label_x = int(draw_mask_pts[:, 0].min())
+                        label_y = int(draw_mask_pts[:, 1].min())
                     else:
-                        cv2.rectangle(frame, (x1, y1), (x2, y2), box_color, box_thick)
-                        label_x, label_y = x1, y1
+                        cv2.rectangle(draw_frame, (dx1, dy1), (dx2, dy2), box_color, box_thick)
+                        label_x, label_y = dx1, dy1
                     draw_text_with_shadow(
-                        frame, display_name, (label_x, label_y - int(10 * s)),
+                        draw_frame, display_name, (label_x, label_y - int(10 * s)),
                         font_scale=1.6 * s, thickness=max(2, int(3 * s)), color=box_color,
                     )
 
@@ -461,19 +626,21 @@ class RaceTracker:
                     nbbox = self.number_bboxes.get(tid)
                     if nbbox:
                         nx1, ny1, nx2, ny2 = nbbox
-                        cv2.rectangle(frame, (nx1, ny1), (nx2, ny2),
+                        cv2.rectangle(draw_frame,
+                                      (int(nx1 * out_scale), int(ny1 * out_scale)),
+                                      (int(nx2 * out_scale), int(ny2 * out_scale)),
                                       COLOR_NUMBER, max(2, int(4 * s)))
 
             # ── Crossing alert overlay ─────────────────────────────────────
             for i, label in enumerate(crossing_labels):
                 msg = f"CROSSING: {label}"
                 draw_text_with_shadow(
-                    frame, msg,
-                    (int(8 * s), frame_h - int(60 * s) - i * int(60 * s)),
+                    draw_frame, msg,
+                    (int(8 * s), out_h - int(60 * s) - i * int(60 * s)),
                     font_scale=2.0 * s, thickness=max(2, int(4 * s)), color=COLOR_CROSSING,
                 )
 
-            writer.write(frame)
+            writer.write(draw_frame)
             frame_idx += 1
             progress.update(1)
 
@@ -493,6 +660,26 @@ class RaceTracker:
                 tqdm.write(f"  [backfill] track {tid}: '{event['race_number']}' → '{final}'")
                 event["race_number"] = final
 
+        # ── Deduplicate crossings (ID-switch ghosts) ──────────────────────────
+        self._deduplicate_crossings()
+
+        # ── Save crossing images ──────────────────────────────────────────────
+        # Images are saved here (not at crossing time) so the filename uses the
+        # final resolved race number after backfill.
+        images_dir = Path(self.output_images_dir)
+        for event in self.crossings:
+            img = self.crossing_images.get((event["track_id"], event["frame"]))
+            if img is None or img.size == 0:
+                continue
+            time_safe = (
+                event["time"]
+                .replace(":", "-")
+                .replace("+", "")
+                .replace(" ", "_")
+            )
+            filename = f"{event['track_id']}_{event['race_number']}_{time_safe}.jpg"
+            cv2.imwrite(str(images_dir / filename), img)
+
         # ── Write JSON ────────────────────────────────────────────────────────
         output_data = {
             "video_file":        self.video_path,
@@ -508,10 +695,31 @@ class RaceTracker:
         with open(self.output_json, "w") as f:
             json.dump(output_data, f, indent=2)
 
+        # ── Write timing CSV ──────────────────────────────────────────────────
+        # One row per racer: race_number, time1, Δs, time2, Δs, time3, …
+        # Delta (seconds, 2 d.p.) sits between consecutive times; no trailing delta.
+        crossings_by_racer: dict[str, list[dict]] = defaultdict(list)
+        for event in self.crossings:
+            crossings_by_racer[event["race_number"]].append(event)
+
+        with open(self.output_timing, "w", newline="") as f:
+            writer_csv = csv.writer(f)
+            for racer in sorted(crossings_by_racer):
+                events = sorted(crossings_by_racer[racer], key=lambda e: e["frame"])
+                row: list[str] = [racer]
+                for i, event in enumerate(events):
+                    if i > 0:
+                        delta = (event["frame"] - events[i - 1]["frame"]) / fps
+                        row.append(f"{delta:.2f}")
+                    row.append(event["time"])
+                writer_csv.writerow(row)
+
         print(f"\n[done] Frames processed : {frame_idx}")
         print(f"[done] Total crossings  : {len(self.crossings)}")
         print(f"[done] Output video     : {self.output_video}")
         print(f"[done] Crossings JSON   : {self.output_json}")
+        print(f"[done] Timing CSV       : {self.output_timing}")
+        print(f"[done] Crossing images  : {self.output_images_dir}/")
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
@@ -536,8 +744,20 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Detection confidence threshold (0–1)")
     p.add_argument("--debounce", type=float, default=2.0,
                    help="Minimum seconds between crossings for the same car")
-    p.add_argument("--ocr-interval", type=int, default=15,
+    p.add_argument("--ocr-interval", type=int, default=1,
                    help="Re-run OCR every N frames per tracked car")
+    p.add_argument("--processing-width", type=int, default=None, metavar="PX",
+                   help="Resize frames to this width before YOLO inference, reducing "
+                        "GPU data transfer. Coordinates are scaled back to full "
+                        "resolution for drawing and OCR. E.g. 1920 halves the data "
+                        "sent to MPS on a 4K source. Has no effect if the video is "
+                        "already narrower than this value.")
+    p.add_argument("--output-width", type=int, default=None, metavar="PX",
+                   help="Write the output video at this width (height scaled to keep "
+                        "aspect ratio). Drawing happens on the downscaled frame, which "
+                        "dramatically cuts VideoWriter encode time on 4K sources. "
+                        "OCR still runs on the full-resolution crop. "
+                        "E.g. 1920 on a 4K source halves encode time.")
     p.add_argument("--racers", nargs="+", metavar="NUMBER",
                    help="Known racer numbers on the track (e.g. --racers 1 5 12 42). "
                         "When provided, OCR readings are matched against this list; "
@@ -552,19 +772,25 @@ def main() -> None:
     if not Path(input_path).is_file():
         sys.exit(f"[error] File not found: {input_path}")
 
-    input_p     = Path(input_path)
-    output_path = args.output or str(input_p.parent / (input_p.stem + "_tracked.mp4"))
-    json_path   = args.json   or str(input_p.parent / (input_p.stem + "_crossings.json"))
+    input_p      = Path(input_path)
+    output_path  = args.output or str(input_p.parent / (input_p.stem + "_tracked.mp4"))
+    json_path    = args.json   or str(input_p.parent / (input_p.stem + "_crossings.json"))
+    timing_path  = str(input_p.parent / (input_p.stem + "_timing.csv"))
+    images_dir   = str(input_p.parent / (input_p.stem + "_crossings"))
 
     tracker = RaceTracker(
-        video_path       = input_path,
-        output_video     = output_path,
-        output_json      = json_path,
+        video_path         = input_path,
+        output_video       = output_path,
+        output_json        = json_path,
+        output_timing      = timing_path,
+        output_images_dir  = images_dir,
         model_name       = args.model,
         conf_threshold   = args.conf,
         debounce_seconds = args.debounce,
         ocr_interval     = args.ocr_interval,
         known_racers     = args.racers,
+        processing_width = args.processing_width,
+        output_width     = args.output_width,
     )
     tracker.process()
 
