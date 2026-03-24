@@ -1,0 +1,38 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pip3 show:*)",
+      "Bash(poetry --version)",
+      "Bash(poetry init:*)",
+      "Bash(python3.12 --version)",
+      "Bash(poetry add:*)",
+      "Bash(pyenv versions:*)",
+      "Bash(poetry env:*)",
+      "Bash(PYENV_VERSION=system poetry env use /opt/homebrew/bin/python3.12 2>&1)",
+      "Read(//Users/andrasfincza/.pyenv/**)",
+      "Read(//Users/andrasfincza/.pyenv/shims/**)",
+      "Bash(~/.pyenv/shims/python --version)",
+      "Bash(pyenv global:*)",
+      "Bash(pyenv local:*)",
+      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry env use /opt/homebrew/opt/python@3.12/bin/python3.12 2>&1)",
+      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry add \"ultralytics>=8.3.0\" \"easyocr>=1.7.0\" \"opencv-python>=4.9.0\" \"numpy>=1.26.0\" 2>&1)",
+      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry run race-tracker car1.mp4 2>&1)",
+      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry run python race_tracker.py car1.mp4 2>&1)",
+      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry add \"lap>=0.5.12\" 2>&1)",
+      "WebSearch",
+      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry remove easyocr)",
+      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry add \"paddlepaddle>=3.0.0\" \"paddleocr>=2.9.0\")",
+      "Bash(PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry run python race_tracker.py car1.mp4 2>&1)",
+      "Bash(PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry run python race_tracker.py car1.mp4 --racers 1 5 12 42 2>&1)",
+      "Bash(PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry run python race_tracker.py car1.mp4 --racers 979 2>&1)",
+      "Bash(PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry run python -c \":*)",
+      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry add \"pyobjc-framework-Vision\" \"pyobjc-framework-Quartz\")",
+      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry run python race_tracker.py car1.mp4 --racers 979 2>&1)",
+      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry add \"opencv-python>=4.9.0\")",
+      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry install)",
+      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry install --no-root)",
+      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry run python -c \"import cv2; print\\(cv2.__version__\\)\" 2>&1)",
+      "Bash(POETRY_PYTHON=/opt/homebrew/opt/python@3.12/bin/python3.12 poetry run python race_tracker.py videos/car1.mp4 --racers 979)"
+    ]
+  }
+}

@@ -1,0 +1,25 @@
+[project]
+name = "race-tracker-python"
+version = "0.1.0"
+description = "Detect race cars in video and record finish-line crossing times"
+authors = [
+    {name = "Andras Fincza"}
+]
+requires-python = ">=3.12"
+dependencies = [
+    "ultralytics (>=8.3.0)",
+    "opencv-python (>=4.9.0)",
+    "numpy (>=1.26.0)",
+    "lap (>=0.5.12)",
+    "pyobjc-framework-vision (>=12.1,<13.0)",
+    "pyobjc-framework-quartz (>=12.1,<13.0)"
+]
+
+
+[project.scripts]
+race-tracker = "race_tracker:main"
+
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"

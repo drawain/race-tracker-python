@@ -1,0 +1,31 @@
+# ── Videos folder (inputs and generated outputs) ─────────────────────────────
+/videos/
+
+# ── Stray output files in root ────────────────────────────────────────────────
+*_tracked.mp4
+crossings.json
+
+# ── YOLO model weights ────────────────────────────────────────────────────────
+*.pt
+*.onnx
+*.mlpackage
+*.mlmodel
+
+# ── Python virtualenv (local venv named "python") ─────────────────────────────
+/python/
+
+# ── Python cache ──────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+
+# ── Legacy pip requirements (replaced by pyproject.toml) ──────────────────────
+requirements.txt
+
+# ── macOS ─────────────────────────────────────────────────────────────────────
+.DS_Store
+
+# ── IDE ───────────────────────────────────────────────────────────────────────
+.idea/
+.vscode/
+*.swp
